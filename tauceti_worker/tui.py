@@ -289,7 +289,9 @@ def _dashboard_app(cfg, loader=None):
         gh = GitHub()
         sv = dashboard_survey(cfg, gh)
         _, q = Quota(cfg).choose(None)
-        if shutil.which("agy"):
+        from .agents import _have_agy_cmd
+
+        if _have_agy_cmd():
             try:
                 q["agy"] = Quota(cfg).agy()
             except Exception as e:

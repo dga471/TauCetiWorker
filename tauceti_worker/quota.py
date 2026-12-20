@@ -12,6 +12,7 @@ import os
 import random
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -777,6 +778,18 @@ def _claude_valid_until(readings: list[Reading], observed_at: float) -> float | 
     return _readings_valid_until(readings, observed_at, QUOTA_TTL["claude"])
 
 
+_AGY_TOKEN_FILES = ("antigravity-oauth-token-unified", "antigravity-oauth-token")
+_AGY_UNIFIED_SESSION_FILE = "antigravity-oauth-token-unified-session"
+
+
+def _agy_token_file(agy_dir: Path) -> Path | None:
+    for name in _AGY_TOKEN_FILES:
+        path = agy_dir / name
+        if _safe_exists(path):
+            return path
+    return None
+
+
 def _agy_quota_group(model: str | None) -> str:
     """Select the Antigravity quota group covering `model`."""
     m = (model or AUTHORING_DEFAULTS["agy"][0]).strip().lower()
@@ -1487,10 +1500,12 @@ def mirror_creds(cfg: Config) -> None:
     iso_agy = cfg.home / ".gemini" / "antigravity-cli"
     src_agy = _read_marker(iso_agy / ".tauceti-creds-source")
     if src_agy:
-        sd = _read_json_file(Path(src_agy) / "antigravity-oauth-token")
+        src_agy_dir = Path(src_agy)
+        tok_src = _agy_token_file(src_agy_dir)
+        sd = _read_json_file(tok_src) if tok_src is not None else None
         stok = _as_dict(_as_dict(sd).get("token")).get("access_token")
-        if isinstance(stok, str) and stok:
-            dst = iso_agy / "antigravity-oauth-token"
+        if tok_src is not None and isinstance(stok, str) and stok:
+            dst = iso_agy / tok_src.name
             dd = _read_json_file(dst) or {}
             dtok = _as_dict(dd.get("token")).get("access_token")
             if dtok != stok or dd.get("id_token_email") != sd.get("id_token_email"):
@@ -1499,6 +1514,15 @@ def mirror_creds(cfg: Config) -> None:
                     _write_json_atomic(dst, sd)
                 except OSError:
                     pass
+            if tok_src.name == "antigravity-oauth-token-unified":
+                sess_src = src_agy_dir / _AGY_UNIFIED_SESSION_FILE
+                sess_dst = iso_agy / _AGY_UNIFIED_SESSION_FILE
+                if _safe_exists(sess_src) and not _safe_exists(sess_dst):
+                    try:
+                        shutil.copyfile(sess_src, sess_dst)
+                        os.chmod(sess_dst, 0o600)
+                    except OSError:
+                        pass
 
 
 def _jwt_claims(token: str | None) -> dict:
@@ -1750,7 +1774,7 @@ class Quota:
             value = {"source": str(source)}
             inst = source / "installation_id"
             state = source / "jetski_state.pbtxt"
-            tok = source / "antigravity-oauth-token"
+            tok = _agy_token_file(source)
             if _safe_exists(inst):
                 try:
                     value["installation_id"] = inst.read_text(encoding="utf-8", errors="replace").strip()
@@ -1758,7 +1782,7 @@ class Quota:
                     pass
             if _safe_exists(state):
                 value["has_state"] = True
-            if _safe_exists(tok):
+            if tok is not None:
                 value["has_oauth_token"] = True
                 tok_data = _as_dict(reader(tok))
                 email = tok_data.get("id_token_email")
@@ -3260,7 +3284,8 @@ class Quota:
             except OSError:
                 part = None
         tok_part = None
-        tok_data = _as_dict(_read_json_file(src / "antigravity-oauth-token"))
+        tok_path = _agy_token_file(src)
+        tok_data = _as_dict(_read_json_file(tok_path)) if tok_path is not None else {}
         email = tok_data.get("id_token_email")
         if isinstance(email, str) and email:
             tok_part = email
@@ -3348,9 +3373,12 @@ class Quota:
         env_home = Path(env.get("HOME") or str(self.cfg.home))
         iso_agy = _agy_auth_dir(env_home)
         if _safe_exists(iso_agy / ".tauceti-creds-source"):
+            tok_path = _agy_token_file(iso_agy)
             try:
-                seeded = _parse_agy_token_json(
-                    (iso_agy / "antigravity-oauth-token").read_text(encoding="utf-8", errors="replace")
+                seeded = (
+                    _parse_agy_token_json(tok_path.read_text(encoding="utf-8", errors="replace"))
+                    if tok_path is not None
+                    else None
                 )
             except OSError:
                 seeded = None
@@ -3370,6 +3398,7 @@ class Quota:
         raw_cmd = os.environ.get("TAUCETI_AGY_CMD")
         base = shlex.split(raw_cmd if raw_cmd is not None else AGY_CMD) or ["agy"]
         observed_at = time.time()
+        usage_timeout = int(os.environ.get("TAUCETI_AGY_USAGE_TIMEOUT", "90"))
         try:
             self.cfg.state.mkdir(parents=True, exist_ok=True)
             r = subprocess.run(
@@ -3380,7 +3409,7 @@ class Quota:
                 capture_output=True,
                 text=True,
                 errors="replace",
-                timeout=30,
+                timeout=usage_timeout,
             )
         except FileNotFoundError:
             return Provider("agy", False, None, error="agy CLI is not on PATH")

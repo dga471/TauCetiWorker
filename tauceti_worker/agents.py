@@ -480,12 +480,36 @@ def validate_kiro_model_access(cfg: Config, profile: AuthoringProfile) -> Author
     return profile
 
 
+_AGY_TOKEN_FILES = ("antigravity-oauth-token-unified", "antigravity-oauth-token")
+_AGY_UNIFIED_SESSION_FILE = "antigravity-oauth-token-unified-session"
+
+
 def _agy_auth_dir(home: Path) -> Path:
     return home / ".gemini" / "antigravity-cli"
 
 
+def _agy_token_file(agy_dir: Path) -> Path | None:
+    """Return the active Antigravity OAuth token file (unified 1.6.1+ preferred, else legacy)."""
+    for name in _AGY_TOKEN_FILES:
+        path = agy_dir / name
+        if _safe_exists(path):
+            return path
+    return None
+
+
+def _have_agy_cmd() -> bool:
+    """Return whether the configured Antigravity executable (TAUCETI_AGY_CMD or `agy`) is runnable."""
+    raw_cmd = os.environ.get("TAUCETI_AGY_CMD")
+    base = shlex_split(raw_cmd if raw_cmd is not None else AGY_CMD) or ["agy"]
+    tok = base[0]
+    if os.path.sep in tok or (os.path.altsep and os.path.altsep in tok):
+        p = Path(tok).expanduser()
+        return p.is_file() and os.access(p, os.X_OK)
+    return shutil.which(tok) is not None
+
+
 def _agy_has_auth_files(agy_dir: Path) -> bool:
-    return _safe_exists(agy_dir / "antigravity-oauth-token") or _safe_exists(agy_dir / "jetski_state.pbtxt")
+    return _agy_token_file(agy_dir) is not None or _safe_exists(agy_dir / "jetski_state.pbtxt")
 
 
 def _write_agy_token_atomic(dst: Path, raw: str) -> None:
@@ -519,16 +543,15 @@ def _ensure_isolated_agy_auth(home: Path) -> None:
     except OSError:
         marker_text = ""
     src_dir = Path(marker_text) if marker_text else None
-    tok_dst = iso_agy / "antigravity-oauth-token"
-    if not _safe_exists(tok_dst):
+    if _agy_token_file(iso_agy) is None:
         copied = False
         if src_dir is not None:
-            tok_src = src_dir / "antigravity-oauth-token"
+            tok_src = _agy_token_file(src_dir)
             try:
-                if _safe_exists(tok_src):
+                if tok_src is not None:
                     raw = _parse_agy_token_json(tok_src.read_text(encoding="utf-8", errors="replace"))
                     if raw is not None:
-                        _write_agy_token_atomic(tok_dst, raw)
+                        _write_agy_token_atomic(iso_agy / tok_src.name, raw)
                         copied = True
             except OSError:
                 pass
@@ -536,7 +559,7 @@ def _ensure_isolated_agy_auth(home: Path) -> None:
             kr_tok = _agy_keyring_token()
             if kr_tok is not None:
                 try:
-                    _write_agy_token_atomic(tok_dst, kr_tok)
+                    _write_agy_token_atomic(iso_agy / "antigravity-oauth-token", kr_tok)
                 except OSError:
                     pass
     if src_dir is not None:
@@ -601,6 +624,7 @@ def validate_agy_model_access(cfg: Config, profile: AuthoringProfile) -> Authori
     env = agy_process_env(dict(os.environ))
     raw_cmd = os.environ.get("TAUCETI_AGY_CMD")
     base = shlex_split(raw_cmd if raw_cmd is not None else AGY_CMD) or ["agy"]
+    models_timeout = int(os.environ.get("TAUCETI_AGY_MODELS_TIMEOUT", "90"))
     try:
         result = subprocess.run(
             [*base, "models"],
@@ -610,12 +634,14 @@ def validate_agy_model_access(cfg: Config, profile: AuthoringProfile) -> Authori
             capture_output=True,
             text=True,
             errors="replace",
-            timeout=60,
+            timeout=models_timeout,
         )
     except OSError as e:
         raise NoProgress(f"Antigravity model-access check could not launch: {e}") from e
     except subprocess.TimeoutExpired as e:
-        raise NoProgress("Antigravity model-access check timed out after 60s; not launching authoring") from e
+        raise NoProgress(
+            f"Antigravity model-access check timed out after {models_timeout}s; not launching authoring"
+        ) from e
     if result.returncode != 0:
         detail = ends(result.stderr or result.stdout or f"exit {result.returncode}", 1000)
         raise NoProgress(f"Antigravity could not list this account's models: {detail}")
@@ -2463,7 +2489,7 @@ AGY_BUBBLE_DOMAINS = (
 _AGY_BUBBLE_MIN_TOKEN_TTL_S = 2700
 # Login metadata only. Never add jetbox_summaries_proto.pb (the operator's conversation-summary
 # store) or conversations/: they hold personal session history, not login state.
-_AGY_STAGE_META_FILES = ("installation_id", "jetski_state.pbtxt")
+_AGY_STAGE_META_FILES = ("installation_id", "jetski_state.pbtxt", _AGY_UNIFIED_SESSION_FILE)
 
 
 def bubble_supports_allow_domain() -> bool:
@@ -2859,9 +2885,9 @@ def _agy_keyring_token() -> str | None:
 
 def _read_agy_oauth_token(cfg: Config) -> str | None:
     """Resolve Antigravity's OAuth JSON token file-first, falling back to OS keyring snapshot."""
-    token_file = _agy_source_auth_dir(cfg) / "antigravity-oauth-token"
+    token_file = _agy_token_file(_agy_source_auth_dir(cfg))
     try:
-        if token_file.is_file():
+        if token_file is not None and token_file.is_file():
             parsed = _parse_agy_token_json(token_file.read_text(encoding="utf-8", errors="replace"))
             if parsed is not None:
                 return parsed
@@ -3022,6 +3048,10 @@ def _write_staged_agy_home(cfg: Config, agy_home: Path, token_json: str) -> None
     tok_path.write_text(token_json, encoding="utf-8")
     os.chmod(tok_path, 0o644)
     src_dir = _agy_source_auth_dir(cfg)
+    if _safe_exists(src_dir / "antigravity-oauth-token-unified"):
+        uni_path = agy_home / "antigravity-oauth-token-unified"
+        uni_path.write_text(token_json, encoding="utf-8")
+        os.chmod(uni_path, 0o644)
     for name in _AGY_STAGE_META_FILES:
         src = src_dir / name
         try:
@@ -4494,13 +4524,14 @@ def isolate_home(wid: str) -> Path:
     iso_kiro_data.mkdir(parents=True, exist_ok=True)
     seed_worker_claude_config(real_claude, iso_claude)
     # Seed file-only Antigravity auth here without invoking OS keyring so non-agy workers never prompt.
-    agy_tok_src, agy_tok_dst = real_agy / "antigravity-oauth-token", iso_agy / "antigravity-oauth-token"
-    if _safe_exists(agy_tok_src) and not agy_tok_dst.exists():
-        try:
-            shutil.copyfile(agy_tok_src, agy_tok_dst)
-            os.chmod(agy_tok_dst, 0o600)
-        except OSError:
-            pass
+    for tok_name in _AGY_TOKEN_FILES:
+        agy_tok_src, agy_tok_dst = real_agy / tok_name, iso_agy / tok_name
+        if _safe_exists(agy_tok_src) and not agy_tok_dst.exists():
+            try:
+                shutil.copyfile(agy_tok_src, agy_tok_dst)
+                os.chmod(agy_tok_dst, 0o600)
+            except OSError:
+                pass
     for name in _AGY_STAGE_META_FILES:
         src_meta, dst_meta = real_agy / name, iso_agy / name
         if _safe_exists(src_meta) and not dst_meta.exists():

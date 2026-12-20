@@ -1815,6 +1815,64 @@ with tempfile.TemporaryDirectory() as d:
         f"avail={prov_cwd.available} recorded={recorded} expected={cwd_state.resolve()}",
     )
 
+    # Unified auth (agy 1.6.1+): antigravity-oauth-token-unified + antigravity-oauth-token-unified-session
+    uni_src = Path(d) / "uni_src"
+    uni_src_agy = uni_src / ".gemini" / "antigravity-cli"
+    uni_src_agy.mkdir(parents=True)
+    uni_tok_v1 = json.dumps({"token": {"access_token": "uni-v1"}, "unified": True, "id_token_email": "u@example.com"})
+    uni_tok_v2 = json.dumps({"token": {"access_token": "uni-v2"}, "unified": True, "id_token_email": "u@example.com"})
+    (uni_src_agy / "antigravity-oauth-token-unified").write_text(uni_tok_v1)
+    (uni_src_agy / "antigravity-oauth-token-unified-session").write_text("")
+    (uni_src_agy / "installation_id").write_text("inst-uni-1")
+    uni_iso = Path(d) / "uni_iso"
+    uni_iso_agy = uni_iso / ".gemini" / "antigravity-cli"
+    uni_iso_agy.mkdir(parents=True)
+    (uni_iso_agy / ".tauceti-creds-source").write_text(str(uni_src_agy))
+    agents._ensure_isolated_agy_auth(uni_iso)
+    check(
+        "_ensure_isolated_agy_auth seeds unified token and session marker",
+        (uni_iso_agy / "antigravity-oauth-token-unified").is_file()
+        and (uni_iso_agy / "antigravity-oauth-token-unified-session").is_file()
+        and not (uni_iso_agy / "antigravity-oauth-token").exists(),
+        f"files={sorted(p.name for p in uni_iso_agy.iterdir())}",
+    )
+    cfg_uni = replace(tc.Config.resolve("w-agy-uni"), home=uni_iso, state=Path(d) / "uni_state")
+    with patch.dict(
+        os.environ,
+        {"HOME": str(uni_iso), "TAUCETI_AGY_HOME": str(uni_iso), "TAUCETI_AGY_CMD": str(cwd_agy)},
+        clear=False,
+    ):
+        os.environ.pop("TAUCETI_PACE", None)
+        os.environ.pop("TAUCETI_PACE_AGY", None)
+        prov_uni = quota.Quota(cfg_uni).agy(refresh=True)
+    check(
+        "Quota.agy accepts unified token in isolated home",
+        prov_uni.available,
+        f"prov={prov_uni!r}",
+    )
+    (uni_src_agy / "antigravity-oauth-token-unified").write_text(uni_tok_v2)
+    (uni_iso_agy / "antigravity-oauth-token-unified-session").unlink()
+    quota.mirror_creds(cfg_uni)
+    mirrored_uni = json.loads((uni_iso_agy / "antigravity-oauth-token-unified").read_text())
+    check(
+        "mirror_creds rotates unified token and restores session marker",
+        mirrored_uni["token"]["access_token"] == "uni-v2"
+        and (uni_iso_agy / "antigravity-oauth-token-unified-session").is_file(),
+        f"mirrored={mirrored_uni!r}",
+    )
+
+    # _have_agy_cmd honors TAUCETI_AGY_CMD even when `agy` is absent from PATH
+    with patch.dict(os.environ, {"PATH": "/nonexistent", "TAUCETI_AGY_CMD": f"{cwd_agy} --extra"}, clear=False):
+        check(
+            "_have_agy_cmd honors TAUCETI_AGY_CMD absolute path when PATH lacks agy",
+            agents._have_agy_cmd(),
+        )
+    with patch.dict(os.environ, {"PATH": "/nonexistent", "TAUCETI_AGY_CMD": "/nonexistent/agy"}, clear=False):
+        check(
+            "_have_agy_cmd returns False for missing TAUCETI_AGY_CMD",
+            not agents._have_agy_cmd(),
+        )
+
 
 print(f"\n{'PASS' if not fails else 'FAIL'}: {fails} failure(s)")
 sys.exit(1 if fails else 0)

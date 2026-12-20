@@ -36,6 +36,8 @@ from .agents import (
     BuildCacheWait,
     _agy_keyring_token,
     _agy_source_auth_dir,
+    _agy_token_file,
+    _have_agy_cmd,
     _read_agy_oauth_token,
     _resolve_agy_bubble_binary,
     bubble_cmd_is_disposable,
@@ -1473,7 +1475,7 @@ def cmd_status(args) -> int:
 
         sv = survey(cfg, gh, rs, counters, deep=True, umbrella=display_umbrella(gh))
     _, quota_snap = Quota(cfg).choose(None)
-    if _have("agy"):
+    if _have_agy_cmd():
         try:
             quota_snap["agy"] = Quota(cfg).agy()
         except Exception as e:
@@ -2024,7 +2026,7 @@ def cmd_host_doctor(args) -> int:
         )
     )
     rows.append(("pi", _have("pi"), "for --agent deepseek/minimax"))
-    rows.append(("agy", _have("agy"), "for --agent agy"))
+    rows.append(("agy", _have_agy_cmd(), "for --agent agy"))
     rows.append(("kiro-cli", _have("kiro-cli"), "for --agent kiro"))
     rows.append(("tmux", _have("tmux"), "optional `tauceti workers tmux` log workspace"))
     codex_creds = codex_dir(cfg.home) / "auth.json"
@@ -2065,9 +2067,9 @@ def cmd_host_doctor(args) -> int:
             )
         )
     agy_dir = _agy_source_auth_dir(cfg)
-    agy_token = agy_dir / "antigravity-oauth-token"
+    agy_token = _agy_token_file(agy_dir)
     agy_state = agy_dir / "jetski_state.pbtxt"
-    agy_token_ok = _safe_exists(agy_token)
+    agy_token_ok = agy_token is not None
     agy_state_ok = _safe_exists(agy_state)
     agy_keyring_ok = False if agy_token_ok else (_agy_keyring_token() is not None)
     agy_auth_ok = agy_token_ok or agy_keyring_ok or agy_state_ok

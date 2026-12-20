@@ -1,0 +1,17 @@
+# Local fork worker configuration for Gemini (agy 1.6.1) — additive only.
+# Installed harness (~/.local/share/tauceti/workers.toml) and pilot-desk-1 are untouched.
+version = 1
+
+[[workers]]
+id = "gemini-fork-1"
+enabled = false
+agent = "agy"
+author_model = "gemini-4-neon-medium"
+sandbox = "host"
+isolate_home = true
+stream = true
+
+[workers.env]
+TAUCETI_AGY_CMD = "/home/helperbear/bin/agent-run /home/helperbear/.local/bin/agy"
+TAUCETI_AGY_USAGE_TIMEOUT = "90"
+TAUCETI_AGY_MODELS_TIMEOUT = "90"
